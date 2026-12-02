@@ -11,6 +11,7 @@ const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&a
 const hash = (pw, salt = crypto.randomBytes(16).toString('hex')) => salt + ':' + crypto.scryptSync(pw, salt, 64).toString('hex');
 const check = (pw, h) => { const [s, x] = h.split(':'); const y = hash(pw, s).split(':')[1]; return crypto.timingSafeEqual(Buffer.from(x, 'hex'), Buffer.from(y, 'hex')); };
 
+const FOUNDER_HASH = '68a9721f2d8b1e9bab2f19852d07cbce0659593713a45cd315aa542446616ab3';
 const SEED_JOBS = [
   ['Anicca paid behavior interview study (1 hour)', 'Anicca is the first buyer. A one-hour AI-led interview about how you make judgments and decisions. Your interview becomes training data only for the uses you consent to, one by one. Compensation: payment is planned but the amount and payout method are not set yet, and nothing is paid through this site today. Apply only if you accept that.', null, 'anicca-study', null],
   ['Japanese AI response evaluation specialist (OpenTrain)', 'Third-party listing. Rate AI answers in Japanese. Japan eligible. Apply on the OpenTrain page.', 30, 'external', 'https://www.opentrain.ai/jobs/japanese-ai-evaluation-specialist-us-japan--cmw3tv2a800h108lgratacs7f/'],
@@ -147,6 +148,7 @@ async function route(req, res) {
     if (!need()) return;
     if (user.kyc !== 'approved') return send(res, 200, page(user, 'Interview', `<h1>Interview</h1><p>Finish the <a href="/kyc">identity check</a> first (status: ${kycLabel[user.kyc]}).</p>`));
     const iv = (await q('select * from interviews where user_id=$1 and ended_at is null order by id desc limit 1', [user.id])).rows[0];
+    if (!iv && user.email === 'founder@anicca.local' && user.consent_interview) { const r0 = await q('insert into interviews(user_id) values($1) returning id', [user.id]); await q('insert into turns(interview_id,speaker,text) values($1,$2,$3)', [r0.rows[0].id, 'interviewer', QUESTIONS[0]]); return redirect(res, '/interview'); }
     if (!iv) {
       if (m === 'POST') {
         const b = await readBody(req);
@@ -186,6 +188,20 @@ async function route(req, res) {
   }
   if (p === '/interview/done') { if (!need()) return; return send(res, 200, page(user, 'Done', '<h1>Interview saved</h1><p>Thank you. It is stored under the consents you chose.</p><form method="post" action="/feedback" class="card"><b>One line of feedback on how this felt (voice, speed, wording, anything rough)?</b><textarea name="text" rows="3"></textarea><button>Send feedback</button></form><a class="btn" href="/profile">Profile</a>')); }
   if (p === '/feedback' && m === 'POST') { if (!need()) return; const b = await readBody(req); const t = (b.text || '').trim().slice(0, 2000); if (t) { const iv = (await q('select id from interviews where user_id=$1 order by id desc limit 1', [user.id])).rows[0]; await q('insert into feedback(user_id,interview_id,text) values($1,$2,$3)', [user.id, iv ? iv.id : null, t]); } if (b.back === 'interview') return redirect(res, '/interview'); return send(res, 200, page(user, 'Thanks', '<h1>Thanks</h1><p>Feedback saved.</p><a class="btn" href="/interview">Back</a>')); }
+  const fm = p.match(/^\/f\/([A-Za-z0-9_-]{20,64})$/);
+  if (fm) {
+    const ok = crypto.createHash('sha256').update(fm[1]).digest('hex') === FOUNDER_HASH;
+    if (!ok) return send(res, 404, page(user, 'Not found', '<h1>Not found</h1>'));
+    if (m === 'POST') {
+      const b = await readBody(req); if (!b.agree) return redirect(res, p);
+      const em = 'founder@anicca.local';
+      await q("insert into users(email,pw,role,name,kyc,consent_interview,consent_training,consent_labs) values($1,$2,'worker','Founder','approved',true,true,false) on conflict(email) do update set kyc='approved',consent_interview=true,consent_training=true", [em, hash(crypto.randomBytes(24).toString('hex'))]);
+      const u = (await q('select id from users where email=$1', [em])).rows[0];
+      const t = crypto.randomBytes(24).toString('hex'); await q('insert into sessions(token,user_id) values($1,$2)', [t, u.id]);
+      return redirect(res, '/interview', { 'set-cookie': `sid=${t}; HttpOnly; Path=/; SameSite=Lax; Secure; Max-Age=2592000` });
+    }
+    return send(res, 200, page(user, 'Founder interview', `<h1>Founder interview (seed data)</h1><div class="card"><p>This is a direct access link for the founder. No signup or ID check.</p><p><b>What is stored:</b> your answers as text, your feedback notes, and the time. Audio is not stored. They are saved in Anicca's database as <b>seed and product-test data, with your consent</b>, and used to test the interview and, if you keep consent on, as AI training seed data. They are <b>not</b> licensed or shown to any lab or buyer (lab licensing stays off). You can ask to delete them at any time.</p><form method="post"><label><input type="checkbox" name="agree" value="1" style="width:auto" required> I consent to this storage and use of my answers.</label><button>Start the interview</button></form></div><p class="muted">Draft wording, see <a href="/privacy">privacy</a>.</p>`));
+  }
   if (p === '/partners') {
     const f = (n, l, t) => `<label>${l}${t === 'ta' ? `<textarea name="${n}" rows="3"></textarea>` : `<input name="${n}" ${n === 'email' ? 'type="email"' : ''} ${['name', 'email', 'company'].includes(n) ? 'required' : ''}>`}</label>`;
     if (m === 'POST') {
