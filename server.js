@@ -195,6 +195,23 @@ async function route(req, res) {
     const r = (await q("select (select count(*) from turns t join interviews i on i.id=t.interview_id join users u on u.id=i.user_id where u.email='founder@anicca.local' and t.speaker='worker' and coalesce(t.via,'')<>'skip') answers, (select count(*) from turns t join interviews i on i.id=t.interview_id join users u on u.id=i.user_id where u.email='founder@anicca.local' and t.speaker='worker' and t.via='voice') voice, (select count(*) from turns t join interviews i on i.id=t.interview_id join users u on u.id=i.user_id where u.email='founder@anicca.local' and t.speaker='worker' and t.via='skip') skipped, (select coalesce(sum(length(t.text)),0) from turns t join interviews i on i.id=t.interview_id join users u on u.id=i.user_id where u.email='founder@anicca.local' and t.speaker='worker' and coalesce(t.via,'')<>'skip') chars, (select max(t.created_at) from turns t join interviews i on i.id=t.interview_id join users u on u.id=i.user_id where u.email='founder@anicca.local' and t.speaker='worker') last_at, (select coalesce(max(i.q_index),-1)+1 from interviews i join users u on u.id=i.user_id where u.email='founder@anicca.local') question_reached, (select count(*) from interviews i join users u on u.id=i.user_id where u.email='founder@anicca.local' and i.ended_at is not null) finished, (select count(*) from feedback f join users u on u.id=f.user_id where u.email='founder@anicca.local') feedback_notes, (select count(*) from users where email='founder@anicca.local') founder_exists")).rows[0];
     res.writeHead(200, { 'content-type': 'application/json' }); return res.end(JSON.stringify(r));
   }
+  const im = p.match(/^\/f\/([A-Za-z0-9_-]{20,64})\/ingest$/);
+  if (im && m === 'POST') {
+    if (crypto.createHash('sha256').update(im[1]).digest('hex') !== FOUNDER_HASH) return send(res, 404, page(user, 'Not found', '<h1>Not found</h1>'));
+    const b = await readBody(req); const n = parseInt(b.n, 10); const text = (b.text || '').trim().slice(0, 8000);
+    const fu = (await q("select id from users where email='founder@anicca.local'")).rows[0];
+    const out = (o, c = 200) => { res.writeHead(c, { 'content-type': 'application/json' }); res.end(JSON.stringify(o)); };
+    if (!fu) return out({ error: 'founder_missing' }, 409);
+    let iv = (await q('select * from interviews where user_id=$1 order by id desc limit 1', [fu.id])).rows[0];
+    if (!iv) iv = (await q('insert into interviews(user_id) values($1) returning *', [fu.id])).rows[0];
+    if (b.finish === '1') { await q('update interviews set ended_at=now() where id=$1', [iv.id]); return out({ ok: true, finished: true }); }
+    if (!(n >= 1 && n <= QUESTIONS.length) || !text) return out({ error: 'bad_input', max_n: QUESTIONS.length }, 400);
+    await q('insert into turns(interview_id,speaker,text) values($1,$2,$3)', [iv.id, 'interviewer', QUESTIONS[n - 1]]);
+    await q('insert into turns(interview_id,speaker,text,via) values($1,$2,$3,$4)', [iv.id, 'worker', text, b.via === 'voice' ? 'voice' : 'typed']);
+    if (iv.ended_at) await q('update interviews set ended_at=null where id=$1', [iv.id]);
+    if (n > iv.q_index) await q('update interviews set q_index=$1 where id=$2', [n, iv.id]);
+    return out({ ok: true, n, chars: text.length });
+  }
   const fm = p.match(/^\/f\/([A-Za-z0-9_-]{20,64})$/);
   if (fm) {
     const ok = crypto.createHash('sha256').update(fm[1]).digest('hex') === FOUNDER_HASH;
