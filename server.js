@@ -64,7 +64,9 @@ async function init() {
   await q(`create table if not exists act_roles(name text primary key, registered_at timestamptz default now())`);
   await q(`create table if not exists act_events(id serial primary key, role text, at timestamptz, kind text, url text, status text, created_at timestamptz default now())`);
   await q('alter table act_events add column if not exists note text');
+  await q('create table if not exists invites(id serial primary key, label text, token_hash text, active bool default true, created_at timestamptz default now())');
   await q(`create table if not exists founder_posts(id serial primary key, text text, created_at timestamptz default now(), relayed bool default false)`);
+  await q("alter table founder_posts add column if not exists author text default 'founder (Daisuke)'");
   await q(`create table if not exists feedback(id serial primary key,user_id int references users(id),interview_id int,text text,created_at timestamptz default now())`);
   await q("update jobs set open=false where url like '%cmr0f7894003mgf3lkxr5gjrp%'");
   await q(`create table if not exists inquiries(id serial primary key,name text,email text,company text,role text,use_case text,population text,languages text,method text,sample text,timeline text,format text,compliance text,notes text,created_at timestamptz default now())`);
@@ -221,7 +223,7 @@ async function route(req, res) {
   const unsafe = t => /[\w.+-]+@[\w-]+\.[\w.]+/.test(t) || /\+?\d[\d\s().-]{8,}\d/.test(t) || /[A-Za-z0-9_\-]{24,}/.test(t) || /[$€£¥￥]|円|\busd\b|\bjpy\b/i.test(t) || /https?:\/\/\S*[?#]/.test(t) || /vault|token|password|passwd|secret|api[_ -]?key|パスワード|トークン/i.test(t);
   const jout = (o, c = 200) => { res.writeHead(c, { 'content-type': 'application/json' }); res.end(JSON.stringify(o)); };
   const hashOk = (t, h) => crypto.createHash('sha256').update(t).digest('hex') === h;
-  const actView = async (founder, tok) => {
+  const actView = async (founder, tok, inv) => {
     const roles = (await q("select r.name, r.registered_at, max(e.at) last_ev from act_roles r left join act_events e on e.role=r.name group by r.name, r.registered_at order by r.name")).rows.map(r => ({ name: r.name, last_at: new Date(Math.max(new Date(r.registered_at).getTime(), r.last_ev ? new Date(r.last_ev).getTime() : 0)) }));
     const ev = (await q('select role, at, kind, url, status, note from act_events order by at desc limit 100')).rows;
     const now = Date.now();
@@ -229,7 +231,7 @@ async function route(req, res) {
     const cards = roles.map(r => { const age = now - new Date(r.last_at).getTime(); const lvl = age > 7 * 864e5 ? 2 : age > 864e5 ? 1 : 0; return `<div class="card" style="border-left:6px solid ${['#27ae60', '#e67e22', '#c0392b'][lvl]}"><b>${esc(r.name)}</b> <span class="tag">${['稼働中', '停止の疑い (24時間投稿なし)', '停止 (7日間投稿なし)'][lvl]}</span><br><span class="muted">最終: ${esc(jt(r.last_at))} JST</span></div>`; }).join('') || '<div class="card muted">No roles registered yet.</div>';
     const rows = ev.map(e => `<div class="card"><span class="muted">${esc(jt(e.at))}</span> <span class="tag">${esc(e.role)}</span> ${esc(e.kind)} · ${esc(e.status)}${e.note ? ' · ' + esc(e.note) : ''}${e.url ? ` · <a href="${esc(e.url)}" rel="noopener nofollow">link</a>` : ''}</div>`).join('') || '<div class="card muted">No activity yet.</div>';
     let fx = '';
-    if (founder) { const fp = (await q('select text, created_at from founder_posts order by id desc limit 30')).rows; fx = `<h3>Post as founder (Daisuke)</h3><form method="post" action="/f/${tok}/chat" class="card"><textarea name="text" rows="3" style="width:100%" maxlength="2000" required></textarea><button>Post</button></form>${fp.map(x => `<div class="card"><span class="muted">${esc(jt(x.created_at))}</span> founder: ${esc(x.text)}</div>`).join('')}`; }
+    if (founder || inv) { const fp = (await q('select text, created_at, author from founder_posts order by id desc limit 50')).rows; const act = founder ? `/f/${tok}/chat` : `/c/${tok}`; fx = `<h3>Private channel (${founder ? 'founder' : esc(inv)})</h3><p class="muted">Visible only to the founder and invited members. Messages are relayed to the agents by the operator.</p><form method="post" action="${act}" class="card"><textarea name="text" rows="3" style="width:100%" maxlength="2000" required></textarea><button>Post</button></form>${fp.map(x => `<div class="card"><span class="muted">${esc(jt(x.created_at))}</span> <b>${esc(x.author || 'founder (Daisuke)')}</b>: ${esc(x.text)}</div>`).join('')}`; }
     return `<h1>Company activity</h1><p class="muted">One-line sanitized summaries only: role name, time, action type, result link, status. Only lines marked #public that pass an automatic filter appear. No posts for 24 hours shows as suspected stopped; 7 days shows as stopped.</p><h3>Roles</h3>${cards}<h3>Timeline</h3>${rows}${fx}`;
   };
   if (p === '/activity' && m === 'GET') return send(res, 200, page(user, 'Company activity', await actView(false)));
@@ -237,7 +239,7 @@ async function route(req, res) {
     const b = await readBody(req);
     if (!hashOk(b.key || '', ACT_HASH)) return jout({ error: 'forbidden' }, 403);
     const role = (b.role || '').trim();
-    if (!/^[A-Za-z0-9 _\/&-]{2,40}$/.test(role)) return jout({ error: 'bad_role' }, 400);
+    if (!/^[\p{L}\p{N} _\/&=()-]{2,40}$/u.test(role)) return jout({ error: 'bad_role' }, 400);
     if (b.register === '1') { await q('insert into act_roles(name) values($1) on conflict do nothing', [role]); return jout({ ok: true, registered: role }); }
     if (b.public !== '1') return jout({ error: 'not_marked_public' }, 400);
     const kind = (b.kind || '').trim(); const note = (b.note || '').trim();
@@ -256,11 +258,31 @@ async function route(req, res) {
     if (m === 'POST') { const b = await readBody(req); const t = (b.text || '').trim().slice(0, 2000); if (t) await q('insert into founder_posts(text) values($1)', [t]); return redirect(res, '/f/' + cm[1] + '/chat'); }
     return send(res, 200, page(user, 'Company activity (founder)', await actView(true, cm[1])));
   }
+  const cim = p.match(/^\/c\/([A-Za-z0-9_-]{20,64})$/);
+  if (cim) {
+    const iv0 = (await q('select label from invites where token_hash=$1 and active', [crypto.createHash('sha256').update(cim[1]).digest('hex')])).rows[0];
+    if (!iv0) return send(res, 404, page(user, 'Not found', '<h1>Not found</h1>'));
+    if (m === 'POST') { const b = await readBody(req); const t = (b.text || '').trim().slice(0, 2000); if (t) await q('insert into founder_posts(text,author) values($1,$2)', [t, iv0.label]); return redirect(res, '/c/' + cim[1]); }
+    return send(res, 200, page(user, 'Company chat', await actView(false, cim[1], iv0.label)));
+  }
+  const ivm = p.match(/^\/f\/([A-Za-z0-9_-]{20,64})\/invites$/);
+  if (ivm) {
+    if (!hashOk(ivm[1], FOUNDER_HASH)) return send(res, 404, page(user, 'Not found', '<h1>Not found</h1>'));
+    if (m === 'POST') {
+      const b = await readBody(req);
+      if (b.revoke) { await q('update invites set active=false where id=$1', [parseInt(b.revoke, 10) || 0]); return jout({ ok: true }); }
+      const label = (b.label || '').trim().slice(0, 40); if (!label) return jout({ error: 'label_required' }, 400);
+      const tk = crypto.randomBytes(24).toString('base64url');
+      const r = await q('insert into invites(label,token_hash) values($1,$2) returning id', [label, crypto.createHash('sha256').update(tk).digest('hex')]);
+      return jout({ ok: true, id: r.rows[0].id, path: '/c/' + tk });
+    }
+    return jout({ invites: (await q('select id,label,active,created_at from invites order by id')).rows });
+  }
   const pm = p.match(/^\/f\/([A-Za-z0-9_-]{20,64})\/posts$/);
   if (pm) {
     if (!hashOk(pm[1], FOUNDER_HASH)) return send(res, 404, page(user, 'Not found', '<h1>Not found</h1>'));
     if (m === 'POST') { const b = await readBody(req); const id = parseInt(b.relayed_id, 10); if (id) await q('update founder_posts set relayed=true where id=$1', [id]); return jout({ ok: true }); }
-    return jout({ posts: (await q('select id, text, created_at from founder_posts where relayed=false order by id')).rows });
+    return jout({ posts: (await q('select id, author, text, created_at from founder_posts where relayed=false order by id')).rows });
   }
   const fm = p.match(/^\/f\/([A-Za-z0-9_-]{20,64})$/);
   if (fm) {
