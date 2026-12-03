@@ -232,7 +232,9 @@ async function route(req, res) {
     const rows = ev.map(e => `<div class="card"><span class="muted">${esc(jt(e.at))}</span> <span class="tag">${esc(e.role)}</span> ${esc(e.kind)} · ${esc(e.status)}${e.note ? ' · ' + esc(e.note) : ''}${e.url ? ` · <a href="${esc(e.url)}" rel="noopener nofollow">link</a>` : ''}</div>`).join('') || '<div class="card muted">No activity yet.</div>';
     let fx = '';
     if (founder || inv) { const fp = (await q('select text, created_at, author from founder_posts order by id desc limit 50')).rows; const act = founder ? `/f/${tok}/chat` : `/c/${tok}`; fx = `<h3>Private channel (${founder ? 'founder' : esc(inv)})</h3><p class="muted">Visible only to the founder and invited members. Messages are relayed to the agents by the operator.</p><form method="post" action="${act}" class="card"><textarea name="text" rows="3" style="width:100%" maxlength="2000" required></textarea><button>Post</button></form>${fp.map(x => `<div class="card"><span class="muted">${esc(jt(x.created_at))}</span> <b>${esc(x.author || 'founder (Daisuke)')}</b>: ${esc(x.text)}</div>`).join('')}`; }
-    return `<h1>Company activity</h1><p class="muted">One-line sanitized summaries only: role name, time, action type, result link, status. Only lines marked #public that pass an automatic filter appear. No posts for 24 hours shows as suspected stopped; 7 days shows as stopped.</p><h3>Roles</h3>${cards}<h3>Timeline</h3>${rows}${fx}`;
+    let inv2 = '';
+    if (founder) { const il = (await q('select id,label,active from invites order by id')).rows; inv2 = `<h3>Invites</h3><form method="post" action="/f/${tok}/invites" class="card"><input type="hidden" name="ui" value="1"><input name="label" placeholder="Invitee label (e.g. Investor A)" maxlength="40" required> <button>Create invite link</button></form>${il.map(x => `<div class="card">${esc(x.label)} · ${x.active ? 'active' : 'revoked'} ${x.active ? `<form method="post" action="/f/${tok}/invites" style="display:inline"><input type="hidden" name="ui" value="1"><input type="hidden" name="revoke" value="${x.id}"><button>Revoke</button></form>` : ''}</div>`).join('')}`; }
+    return `<h1>Company activity</h1><p class="muted">One-line sanitized summaries only: role name, time, action type, result link, status. Only lines marked #public that pass an automatic filter appear. No posts for 24 hours shows as suspected stopped; 7 days shows as stopped.</p><h3>Roles</h3>${cards}<h3>Timeline</h3>${rows}${fx}${inv2}`;
   };
   if (p === '/activity' && m === 'GET') return send(res, 200, page(user, 'Company activity', await actView(false)));
   if (p === '/activity/ingest' && m === 'POST') {
@@ -270,10 +272,11 @@ async function route(req, res) {
     if (!hashOk(ivm[1], FOUNDER_HASH)) return send(res, 404, page(user, 'Not found', '<h1>Not found</h1>'));
     if (m === 'POST') {
       const b = await readBody(req);
-      if (b.revoke) { await q('update invites set active=false where id=$1', [parseInt(b.revoke, 10) || 0]); return jout({ ok: true }); }
+      if (b.revoke) { await q('update invites set active=false where id=$1', [parseInt(b.revoke, 10) || 0]); if (b.ui) return redirect(res, '/f/' + ivm[1] + '/chat'); return jout({ ok: true }); }
       const label = (b.label || '').trim().slice(0, 40); if (!label) return jout({ error: 'label_required' }, 400);
       const tk = crypto.randomBytes(24).toString('base64url');
       const r = await q('insert into invites(label,token_hash) values($1,$2) returning id', [label, crypto.createHash('sha256').update(tk).digest('hex')]);
+      if (b.ui) return send(res, 200, page(user, 'Invite created', `<h1>Invite link</h1><div class="card">Shown once. Send it only to the invitee.<br><b>https://anicca-network.onrender.com/c/${tk}</b></div><a class="btn" href="/f/${ivm[1]}/chat">Back</a>`));
       return jout({ ok: true, id: r.rows[0].id, path: '/c/' + tk });
     }
     return jout({ invites: (await q('select id,label,active,created_at from invites order by id')).rows });
