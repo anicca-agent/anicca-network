@@ -255,20 +255,20 @@ async function route(req, res) {
     await q('insert into act_events(role,at,kind,url,status,note) values($1,$2,$3,$4,$5,$6)', [role, at.toISOString(), kind, u || null, b.status, note || null]);
     return jout({ ok: true });
   }
-  const cm = p.match(/^\/f\/([A-Za-z0-9_-]{20,64})\/chat$/);
+  const cm = false && p.match(/^\/f\/([A-Za-z0-9_-]{20,64})\/chat$/);
   if (cm) {
     if (!hashOk(cm[1], FOUNDER_HASH)) return send(res, 404, page(user, 'Not found', '<h1>Not found</h1>'));
     if (m === 'POST') { const b = await readBody(req); const t = (b.text || '').trim().slice(0, 2000); if (t) await q('insert into founder_posts(text) values($1)', [t]); return redirect(res, '/f/' + cm[1] + '/chat'); }
     return send(res, 200, page(user, 'Company activity (founder)', await actView(true, cm[1])));
   }
-  const cim = p.match(/^\/c\/([A-Za-z0-9_-]{20,64})$/);
+  const cim = false && p.match(/^\/c\/([A-Za-z0-9_-]{20,64})$/);
   if (cim) {
     const iv0 = (await q('select label from invites where token_hash=$1 and active', [crypto.createHash('sha256').update(cim[1]).digest('hex')])).rows[0];
     if (!iv0) return send(res, 404, page(user, 'Not found', '<h1>Not found</h1>'));
     if (m === 'POST') { const b = await readBody(req); const t = (b.text || '').trim().slice(0, 2000); if (t) await q('insert into founder_posts(text,author) values($1,$2)', [t, iv0.label]); return redirect(res, '/c/' + cim[1]); }
     return send(res, 200, page(user, 'Company chat', await actView(false, cim[1], iv0.label)));
   }
-  const ivm = p.match(/^\/f\/([A-Za-z0-9_-]{20,64})\/invites$/);
+  const ivm = false && p.match(/^\/f\/([A-Za-z0-9_-]{20,64})\/invites$/);
   if (ivm) {
     if (!hashOk(ivm[1], FOUNDER_HASH)) return send(res, 404, page(user, 'Not found', '<h1>Not found</h1>'));
     if (m === 'POST') {
@@ -282,7 +282,7 @@ async function route(req, res) {
     }
     return jout({ invites: (await q('select id,label,active,created_at from invites order by id')).rows });
   }
-  const pm = p.match(/^\/f\/([A-Za-z0-9_-]{20,64})\/posts$/);
+  const pm = false && p.match(/^\/f\/([A-Za-z0-9_-]{20,64})\/posts$/);
   if (pm) {
     if (!hashOk(pm[1], FOUNDER_HASH)) return send(res, 404, page(user, 'Not found', '<h1>Not found</h1>'));
     if (m === 'POST') { const b = await readBody(req); const id = parseInt(b.relayed_id, 10); if (id) await q('update founder_posts set relayed=true where id=$1', [id]); return jout({ ok: true }); }
