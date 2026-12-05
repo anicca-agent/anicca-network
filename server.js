@@ -185,7 +185,7 @@ async function route(req, res) {
         await q('insert into turns(interview_id,speaker,text,via) values($1,$2,$3,$4)', [iv.id, 'worker', text, skip ? 'skip' : (b.via === 'voice' ? 'voice' : 'typed')]);
         let next;
         const sec = 100;
-        if (!skip && !iv.followed && text.length < 300 && sec >= 80) { next = FOLLOWUPS[(answers + text.length) % FOLLOWUPS.length]; await q('update interviews set followed=true where id=$1', [iv.id]); }
+        if (!skip && !iv.followed && text.length < 80 && sec >= 80) { next = FOLLOWUPS[(answers + text.length) % FOLLOWUPS.length]; await q('update interviews set followed=true where id=$1', [iv.id]); }
         else if (iv.q_index + 1 >= QUESTIONS.length) { next = 'That was the last question. Thank you. Press Finish interview to save, or add anything you want to say.'; }
         else { const qi = iv.q_index + 1; next = QUESTIONS[qi]; await q('update interviews set q_index=$1,followed=false where id=$2', [qi, iv.id]); }
         await q('insert into turns(interview_id,speaker,text) values($1,$2,$3)', [iv.id, 'interviewer', next]);
