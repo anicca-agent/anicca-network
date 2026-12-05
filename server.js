@@ -308,12 +308,14 @@ async function route(req, res) {
   if (p === '/p') {
     const pid = (url.searchParams.get('PROLIFIC_PID') || '').trim();
     const intro = '<h1>Anicca interview study</h1><div class="card"><p>One-hour interview, 39 questions, in English or Japanese. Answer by voice (Chrome) or by typing. You can skip any question and stop at any time. We know you only by your Prolific ID: we do not ask for your name, email, ID or payment details. Payment is made by Prolific. Your answers are stored as text (no audio) and used only for the purposes you tick, one by one, on the next page. See <a href="/privacy">privacy</a> and <a href="/terms">terms</a>.</p>';
-    if (!PROLIFIC_OPEN) return send(res, 200, page(user, 'Study', intro + '</div><p class="err">This study is not open yet.</p>'));
+    const pvk = url.searchParams.get('preview') || '';
+    const preview = !!pvk && crypto.createHash('sha256').update(pvk).digest('hex') === FOUNDER_HASH && /^TEST[A-Za-z0-9]{6,36}$/.test(pid);
+    if (!PROLIFIC_OPEN && !preview) return send(res, 200, page(user, 'Study', intro + '</div><p class="err">This study is not open yet.</p>'));
     if (!/^[A-Za-z0-9]{10,40}$/.test(pid)) return send(res, 400, page(user, 'Study', intro + '</div><p class="err">Please open this page from the Prolific study link.</p>'));
     if (m === 'POST') {
       const b = await readBody(req); if (!b.agree) return redirect(res, '/p?PROLIFIC_PID=' + pid);
       const em = pid.toLowerCase() + '@prolific.local';
-      await q("insert into users(email,pw,role,name,kyc) values($1,$2,'worker','','approved') on conflict(email) do nothing", [em, hash(crypto.randomBytes(24).toString('hex'))]);
+      await q("insert into users(email,pw,role,name,kyc) values($1,$2,$3,'','approved') on conflict(email) do nothing", [em, hash(crypto.randomBytes(24).toString('hex')), preview ? 'tester' : 'worker']);
       const u = (await q('select id from users where email=$1', [em])).rows[0];
       const t = crypto.randomBytes(24).toString('hex'); await q('insert into sessions(token,user_id) values($1,$2)', [t, u.id]);
       return redirect(res, '/interview', { 'set-cookie': `sid=${t}; HttpOnly; Path=/; SameSite=Lax; Secure; Max-Age=2592000` });
@@ -338,10 +340,10 @@ async function route(req, res) {
 
   if (p === '/hub') {
     if (!user || !['buyer', 'admin'].includes(user.role)) return send(res, 403, page(user, 'Data hub', '<h1>Data hub</h1><p>Buyer accounts only. This view is for AI labs licensing consented data.</p>'));
-    const st = (await q(`select (select count(*) from users where role='worker') workers,(select count(*) from users where role='worker' and kyc='approved') verified,(select count(*) from interviews where ended_at is not null) interviews,(select count(*) from interviews i join users u on u.id=i.user_id where i.ended_at is not null and u.consent_training and u.consent_labs) licensable`)).rows[0];
-    const rows = (await q(`select i.id, u.country, u.skills, count(t.id) answers, coalesce(sum(length(t.text)),0) chars from interviews i join users u on u.id=i.user_id left join turns t on t.interview_id=i.id and t.speaker='worker' where i.ended_at is not null and u.consent_training and u.consent_labs group by i.id,u.country,u.skills order by i.id desc limit 100`)).rows;
+    const st = (await q(`select (select count(*) from users where role='worker') workers,(select count(*) from users where role='worker' and kyc='approved') verified,(select count(*) from interviews i0 join users u0 on u0.id=i0.user_id where i0.ended_at is not null and u0.role='worker') interviews,(select count(*) from interviews i join users u on u.id=i.user_id where i.ended_at is not null and u.role='worker' and u.consent_training and u.consent_labs) licensable`)).rows[0];
+    const rows = (await q(`select i.id, u.country, u.skills, count(t.id) answers, coalesce(sum(length(t.text)),0) chars from interviews i join users u on u.id=i.user_id left join turns t on t.interview_id=i.id and t.speaker='worker' where i.ended_at is not null and u.role='worker' and u.consent_training and u.consent_labs group by i.id,u.country,u.skills order by i.id desc limit 100`)).rows;
     const id = url.searchParams.get('i'); let tr = '';
-    if (id) { const t = (await q(`select t.speaker,t.text from turns t join interviews i on i.id=t.interview_id join users u on u.id=i.user_id where i.id=$1 and i.ended_at is not null and u.consent_training and u.consent_labs order by t.id`, [id])).rows; tr = `<div class="card"><b>Interview #${esc(id)} (de-identified)</b>${t.map(x => `<p><span class="tag">${x.speaker}</span> ${esc(x.text)}</p>`).join('') || '<p>Not available.</p>'}</div>`; }
+    if (id) { const t = (await q(`select t.speaker,t.text from turns t join interviews i on i.id=t.interview_id join users u on u.id=i.user_id where i.id=$1 and i.ended_at is not null and u.role='worker' and u.consent_training and u.consent_labs order by t.id`, [id])).rows; tr = `<div class="card"><b>Interview #${esc(id)} (de-identified)</b>${t.map(x => `<p><span class="tag">${x.speaker}</span> ${esc(x.text)}</p>`).join('') || '<p>Not available.</p>'}</div>`; }
     return send(res, 200, page(user, 'Data hub', `<h1>Data hub</h1><div class="card">Workers: <b>${st.workers}</b> · ID-verified: <b>${st.verified}</b> · Completed interviews: <b>${st.interviews}</b> · Licensable (consented): <b>${st.licensable}</b></div><p class="muted">Only interviews whose worker consented to training use and lab licensing are listed. Names and emails are never shown.</p>${tr}${rows.map(r => `<div class="card">Interview #${r.id} · ${esc(r.country || 'n/a')} · skills: ${esc(r.skills || 'n/a')} · ${r.answers} answers, ${r.chars} chars · <a href="/hub?i=${r.id}">View transcript</a></div>`).join('') || '<div class="card">No licensable interviews yet.</div>'}`));
   }
   if (p === '/admin') {
