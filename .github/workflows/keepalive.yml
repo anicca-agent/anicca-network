@@ -1,0 +1,16 @@
+name: Render keepalive
+
+on:
+  schedule:
+    - cron: "*/10 * * * *"
+  workflow_dispatch:
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Warm relay and manager (free-tier spin-down guard)
+        run: |
+          curl -s -o /dev/null -w "relay /health: %{http_code} %{time_total}s\n" --max-time 90 https://anicca-relay.onrender.com/health || true
+          curl -s -o /dev/null -w "manager /manager/health: %{http_code} %{time_total}s\n" --max-time 90 https://anicca-manager-product.onrender.com/manager/health || true
+          curl -s -o /dev/null -w "network: %{http_code} %{time_total}s\n" --max-time 90 https://anicca-network.onrender.com/ || true
