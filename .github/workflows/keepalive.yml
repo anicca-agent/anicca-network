@@ -14,3 +14,4 @@ jobs:
           curl -s -o /dev/null -w "relay /health: %{http_code} %{time_total}s\n" --max-time 90 https://anicca-relay.onrender.com/health || true
           curl -s -o /dev/null -w "manager /manager/health: %{http_code} %{time_total}s\n" --max-time 90 https://anicca-manager-product.onrender.com/manager/health || true
           curl -s -o /dev/null -w "network: %{http_code} %{time_total}s\n" --max-time 90 https://anicca-network.onrender.com/ || true
+          curl -s -o /dev/null -w "gbrain /health: %{http_code} %{time_total}s\n" --max-time 90 https://anicca-gbrain.onrender.com/health || true
