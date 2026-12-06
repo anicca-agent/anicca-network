@@ -3,6 +3,7 @@ const http = require('http');
 const crypto = require('crypto');
 const { Pool } = require('pg');
 
+const EXT = (() => { try { return JSON.parse(require('fs').readFileSync(require('path').join(__dirname, 'external_listings.json'), 'utf8')); } catch (e) { return { items: [], checked: '' }; } })();
 const PORT = process.env.PORT || 3000;
 const pool = new Pool({ connectionString: process.env.DATABASE_URL, ssl: process.env.DATABASE_URL && !/localhost|127\.0\.0\.1/.test(process.env.DATABASE_URL) ? { rejectUnauthorized: false } : undefined });
 const q = (s, p) => pool.query(s, p);
@@ -140,7 +141,7 @@ async function route(req, res) {
   if (p === '/jobs' && m === 'GET') {
     const jobs = (await q('select * from jobs where open order by id')).rows;
     const mine = user ? new Set((await q('select job_id from applications where user_id=$1', [user.id])).rows.map(r => r.job_id)) : new Set();
-    return send(res, 200, page(user, 'Jobs', `<h1>Open roles</h1>${jobs.map(j => `<div class="card"><b>${esc(j.title)}</b> <span class="tag">${esc(j.kind)}</span><div>${esc(j.descr)}</div><div class="muted">${j.rate ? '$' + j.rate + '/h as listed by the third party' : (j.kind === 'talent-pool' ? 'Paid per project, shown before you accept. See <a href="/terms">Terms</a>.' : 'Compensation not set yet')}</div>${j.url ? `<a class="btn" href="${esc(j.url)}" target="_blank" rel="noopener noreferrer">Open listing (leaves this site)</a>` : mine.has(j.id) ? '<span class="ok">Applied</span>' : `<a class="btn" href="/apply/${j.id}">Apply</a>`}</div>`).join('')}`));
+    return send(res, 200, page(user, 'Jobs', `<h1>Open roles</h1>${jobs.map(j => `<div class="card"><b>${esc(j.title)}</b> <span class="tag">${esc(j.kind)}</span><div>${esc(j.descr)}</div><div class="muted">${j.rate ? '$' + j.rate + '/h as listed by the third party' : (j.kind === 'talent-pool' ? 'Paid per project, shown before you accept. See <a href="/terms">Terms</a>.' : 'Compensation not set yet')}</div>${j.url ? `<a class="btn" href="${esc(j.url)}" target="_blank" rel="noopener noreferrer">Open listing (leaves this site)</a>` : mine.has(j.id) ? '<span class="ok">Applied</span>' : user ? `<a class="btn" href="/apply/${j.id}">Apply</a>` : `<a class="btn" href="/signup">Sign up to apply</a> <span class="muted">Already have an account? <a href="/login">Log in</a>, then open this page again.</span>`}</div>`).join('')}${EXT.items.length ? `<h2 id="external">Japanese-language AI roles on other platforms (${EXT.items.length})</h2><div class="card muted">These are listings on other companies' sites. We do not take applications for them here and we are not affiliated with them. Each link goes to the original posting. Checked ${esc(EXT.checked)}. Pay is shown only when the posting states it; titles and pay are copied as listed and may have changed since.</div>${EXT.items.map(x => `<div class="card"><b>${esc(x.title)}</b> <span class="tag">${esc(x.platform)}</span><div class="muted">Pay: ${esc(x.pay_en)}</div><a class="btn sec" href="${esc(x.url)}" target="_blank" rel="noopener noreferrer">Open original posting (leaves this site)</a></div>`).join('')}` : ''}`));
   }
   let mm;
   if ((mm = p.match(/^\/apply\/(\d+)$/))) {
@@ -374,4 +375,3 @@ async function route(req, res) {
 init().then(() => {
   http.createServer((req, res) => { route(req, res).catch(e => { console.error(e); if (!res.headersSent) { res.writeHead(500); res.end('Server error'); } }); }).listen(PORT, () => console.log('listening', PORT));
 }).catch(e => { console.error('init failed', e.message); process.exit(1); });
-
