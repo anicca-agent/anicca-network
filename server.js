@@ -60,6 +60,7 @@ form.addEventListener('submit',function(){localStorage.setItem('iv_started','1')
 
 async function init() {
   await q(`create table if not exists users(id serial primary key,email text unique not null,pw text not null,role text not null default 'worker',name text default '',country text default '',skills text default '',bio text default '',kyc text not null default 'none',kyc_doc text,kyc_note text default '',consent_interview bool default false,consent_training bool default false,consent_labs bool default false,created_at timestamptz default now())`);
+  await q(`create table if not exists link_clicks(target text primary key,n int not null default 0,last_at timestamptz)`);
   await q(`create table if not exists sessions(token text primary key,user_id int references users(id),created_at timestamptz default now())`);
   await q(`create table if not exists jobs(id serial primary key,title text not null,descr text,rate int,kind text,open bool default true,url text)`);
   await q(`create table if not exists applications(id serial primary key,user_id int references users(id),job_id int references jobs(id),note text default '',status text default 'applied',created_at timestamptz default now(),unique(user_id,job_id))`);
@@ -138,10 +139,24 @@ async function route(req, res) {
   }
   if (p === '/logout' && m === 'POST') { const t = parseCookies(req).sid; if (t) await q('delete from sessions where token=$1', [t]); return redirect(res, '/', { 'set-cookie': 'sid=; Path=/; Max-Age=0' }); }
 
+  if (p === '/go' && m === 'GET') {
+    const u = url.searchParams.get('u') || '';
+    const okJob = (await q('select 1 from jobs where open and url=$1', [u])).rows.length > 0;
+    const okExt = EXT.items.some(x => x.url === u);
+    if (!u || !(okJob || okExt)) return redirect(res, '/jobs');
+    await q('insert into link_clicks(target,n,last_at) values($1,1,now()) on conflict(target) do update set n=link_clicks.n+1,last_at=now()', [u]);
+    return redirect(res, u);
+  }
+  const ck = p.match(/^\/f\/([A-Za-z0-9_-]{20,64})\/clicks$/);
+  if (ck) {
+    if (crypto.createHash('sha256').update(ck[1]).digest('hex') !== FOUNDER_HASH) return send(res, 404, page(user, 'Not found', '<h1>Not found</h1>'));
+    const rows = (await q('select target,n,last_at from link_clicks order by n desc limit 100')).rows;
+    res.writeHead(200, { 'content-type': 'application/json' }); return res.end(JSON.stringify({ total: rows.reduce((a, r) => a + r.n, 0), rows }));
+  }
   if (p === '/jobs' && m === 'GET') {
     const jobs = (await q('select * from jobs where open order by id')).rows;
     const mine = user ? new Set((await q('select job_id from applications where user_id=$1', [user.id])).rows.map(r => r.job_id)) : new Set();
-    return send(res, 200, page(user, 'Jobs', `<h1>Open roles</h1>${jobs.map(j => `<div class="card"><b>${esc(j.title)}</b> <span class="tag">${esc(j.kind)}</span><div>${esc(j.descr)}</div><div class="muted">${j.rate ? '$' + j.rate + '/h as listed by the third party' : (j.kind === 'talent-pool' ? 'Paid per project, shown before you accept. See <a href="/terms">Terms</a>.' : 'Compensation not set yet')}</div>${j.url ? `<a class="btn" href="${esc(j.url)}" target="_blank" rel="noopener noreferrer">Open listing (leaves this site)</a>` : mine.has(j.id) ? '<span class="ok">Applied</span>' : user ? `<a class="btn" href="/apply/${j.id}">Apply</a>` : `<a class="btn" href="/signup">Sign up to apply</a> <span class="muted">Already have an account? <a href="/login">Log in</a>, then open this page again.</span>`}</div>`).join('')}${EXT.items.length ? `<h2 id="external">Japanese-language AI roles on other platforms (${EXT.items.length})</h2><div class="card muted">These are listings on other companies' sites. We do not take applications for them here and we are not affiliated with them. Each link goes to the original posting. Checked ${esc(EXT.checked)}. Pay is shown only when the posting states it; titles and pay are copied as listed and may have changed since.</div>${EXT.items.map(x => `<div class="card"><b>${esc(x.title)}</b> <span class="tag">${esc(x.platform)}</span><div class="muted">Pay: ${esc(x.pay_en)}</div><a class="btn sec" href="${esc(x.url)}" target="_blank" rel="noopener noreferrer">Open original posting (leaves this site)</a></div>`).join('')}` : ''}`));
+    return send(res, 200, page(user, 'Jobs', `<h1>Open roles</h1>${jobs.map(j => `<div class="card"><b>${esc(j.title)}</b> <span class="tag">${esc(j.kind)}</span><div>${esc(j.descr)}</div><div class="muted">${j.rate ? '$' + j.rate + '/h as listed by the third party' : (j.kind === 'talent-pool' ? 'Paid per project, shown before you accept. See <a href="/terms">Terms</a>.' : 'Compensation not set yet')}</div>${j.url ? `<a class="btn" href="/go?u=${encodeURIComponent(j.url)}" target="_blank" rel="noopener noreferrer">Open listing (leaves this site)</a>` : mine.has(j.id) ? '<span class="ok">Applied</span>' : user ? `<a class="btn" href="/apply/${j.id}">Apply</a>` : `<a class="btn" href="/signup">Sign up to apply</a> <span class="muted">Already have an account? <a href="/login">Log in</a>, then open this page again.</span>`}</div>`).join('')}${EXT.items.length ? `<h2 id="external">Japanese-language AI roles on other platforms (${EXT.items.length})</h2><div class="card muted">These are listings on other companies' sites. We do not take applications for them here and we are not affiliated with them. Each link goes to the original posting. Checked ${esc(EXT.checked)}. Pay is shown only when the posting states it; titles and pay are copied as listed and may have changed since.</div>${EXT.items.map(x => `<div class="card"><b>${esc(x.title)}</b> <span class="tag">${esc(x.platform)}</span><div class="muted">Pay: ${esc(x.pay_en)}</div><a class="btn sec" href="/go?u=${encodeURIComponent(x.url)}" target="_blank" rel="noopener noreferrer">Open original posting (leaves this site)</a></div>`).join('')}` : ''}`));
   }
   let mm;
   if ((mm = p.match(/^\/apply\/(\d+)$/))) {
